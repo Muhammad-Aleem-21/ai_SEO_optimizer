@@ -114,7 +114,7 @@ export async function llmJSON<S extends z.ZodType>(
   }
 
   if (errors.length === 0) {
-    throw new Error("No AI key configured. Add GROQ_API_KEY and/or GOOGLE_API_KEY to .env.local");
+    throw new Error("No AI key configured. Add GROQ_API_KEY and/or GEMINI_API_KEY to .env.local");
   }
   throw new Error(`AI request failed. ${errors.join(" | ")}`);
 }

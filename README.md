@@ -12,7 +12,7 @@ cp .env.example .env.local     # then fill in the values
 npm run dev                    # http://localhost:3000
 ```
 
-`.env.local` needs: `MONGODB_URI` (Atlas), `JWT_SECRET`, and at least one of `GROQ_API_KEY` / `GOOGLE_API_KEY`.
+`.env.local` needs: `MONGODB_URI` (Atlas), `JWT_SECRET`, and at least one of `GROQ_API_KEY` / `GEMINI_API_KEY`.
 In Atlas, allow your IP under Network Access and put the database name (`ai-seo`) in the connection string.
 
 ## How the agent works (`src/agent/`)
