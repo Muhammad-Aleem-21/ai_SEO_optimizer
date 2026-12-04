@@ -23,7 +23,21 @@ function isPrivateIp(ip: string): boolean {
   return true;
 }
 
-async function assertSafeUrl(raw: string): Promise<URL> {
+async function lookupWithTimeout(host: string, timeoutMs: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      dns.lookup(host, { all: true }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("DNS lookup timed out")), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function assertSafeUrl(raw: string, timeoutMs: number): Promise<URL> {
   let url: URL;
   try {
     url = new URL(raw);
@@ -35,21 +49,24 @@ async function assertSafeUrl(raw: string): Promise<URL> {
   if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
     throw new Error("Local addresses are not allowed");
   }
-  const addresses = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true });
+  const addresses = net.isIP(host) ? [{ address: host }] : await lookupWithTimeout(host, timeoutMs);
   if (addresses.length === 0 || addresses.some((a) => isPrivateIp(a.address))) {
     throw new Error("That URL points to a private or internal address");
   }
   return url;
 }
 
-async function fetchHtml(raw: string): Promise<{ html: string; finalUrl: string }> {
+async function fetchHtml(raw: string, timeoutMs = 10_000): Promise<{ html: string; finalUrl: string }> {
   let current = raw;
+  const deadline = Date.now() + timeoutMs;
   for (let i = 0; i <= 3; i++) {
-    const url = await assertSafeUrl(current); // re-validated on every redirect
+    const left = deadline - Date.now();
+    if (left <= 500) throw new Error("Timed out fetching the page");
+    const url = await assertSafeUrl(current, left); // re-validated on every redirect
     const res = await fetch(url, {
       redirect: "manual",
       headers: { "User-Agent": "Mozilla/5.0 (compatible; AISEOAuditBot/1.0)", Accept: "text/html,application/xhtml+xml" },
-      signal: AbortSignal.timeout(12_000),
+      signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())),
     });
     const location = res.headers.get("location");
     if (res.status >= 300 && res.status < 400 && location) {

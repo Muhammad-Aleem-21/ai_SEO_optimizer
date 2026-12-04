@@ -14,16 +14,16 @@ import {
 import { AGENT_SYSTEM, INFER_SYSTEM, REWRITE_SYSTEM, WRITER_SYSTEM, agentTask, inferPrompt, rewritePrompt, writerPrompt } from "./prompts";
 import { TOOL_NAMES, runTool, type ToolContext, type ToolName } from "./tools";
 
-const MAX_TOOL_STEPS = 5; // safety cap for the tool loop
 const MAX_FIXES = 2; // how many times the critic may send work back to the writer
+const AUDIT_BUDGET_MS = 46_000; // stay well below Vercel's 60s function timeout, leaving room for DB save
 
 // ---------- schemas that validate everything the model returns ----------
 
 const lower = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : v);
 
-const StepSchema = z.object({
+const PlanSchema = z.object({
   thought: z.string().default(""),
-  action: z.preprocess(lower, z.enum(["tool", "finish"])),
+  tools: z.array(z.enum(TOOL_NAMES)).default([]),
   tool: z.enum(TOOL_NAMES).optional(),
 });
 
@@ -138,6 +138,8 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // ---------- the agent ----------
 
 export async function runAgent(input: AgentInput, emit: (s: TraceStep) => void = () => {}): Promise<AgentResult> {
+  const deadline = Date.now() + AUDIT_BUDGET_MS;
+  const remaining = () => Math.max(0, deadline - Date.now());
   const trace: TraceStep[] = [];
   const providers = new Set<string>();
   const log = (step: string, detail: string) => {
@@ -155,7 +157,7 @@ export async function runAgent(input: AgentInput, emit: (s: TraceStep) => void =
   const kwNote = input.targetKeyword.trim() ? ` for "${input.targetKeyword}"` : " (no keyword given, one will be detected)";
   log("start", input.inputType === "url" ? `Auditing ${input.url}${kwNote}` : `Auditing pasted content${kwNote}`);
 
-  // STEP 1 - tool loop: the model chooses which tool to call, we run it, and feed the result back.
+  // STEP 1 - plan & execute tools within the time budget.
   const done = new Set<ToolName>();
 
   const exec = async (tool: ToolName, kind: "tool" | "auto") => {
@@ -183,7 +185,8 @@ export async function runAgent(input: AgentInput, emit: (s: TraceStep) => void =
       const r = await llmJSON(
         [{ role: "system", content: INFER_SYSTEM }, { role: "user", content: inferPrompt(p) }],
         InferSchema,
-        0.2
+        0.2,
+        Math.min(10_000, Math.max(4_000, remaining() - 22_000))
       );
       providers.add(r.provider);
       input.targetKeyword = r.data.primaryKeyword;
@@ -195,32 +198,26 @@ export async function runAgent(input: AgentInput, emit: (s: TraceStep) => void =
     }
   }
 
-  const messages: ChatMessage[] = [
-    { role: "system", content: AGENT_SYSTEM },
-    { role: "user", content: agentTask(input, ctx.page) },
-  ];
-
-  for (let i = 0; i < MAX_TOOL_STEPS; i++) {
-    let step: z.output<typeof StepSchema>;
+  // Single-turn planner: cuts 3-4 sequential LLM round-trips while keeping the agent trace.
+  if (remaining() > 22_000) {
     try {
-      const r = await llmJSON(messages, StepSchema, 0.2);
-      step = r.data;
+      const r = await llmJSON(
+        [
+          { role: "system", content: AGENT_SYSTEM },
+          { role: "user", content: agentTask(input, ctx.page) },
+        ],
+        PlanSchema,
+        0.2,
+        Math.min(8_000, Math.max(3_000, remaining() - 20_000))
+      );
       providers.add(r.provider);
+      if (r.data.thought) log("think", r.data.thought);
+      const planned = r.data.tools.length > 0 ? r.data.tools : r.data.tool ? [r.data.tool] : [];
+      for (const tool of planned) {
+        if (!done.has(tool)) await exec(tool, "tool");
+      }
     } catch (e) {
       log("warn", `Planner unavailable (${errMsg(e).slice(0, 160)}). Using the default tool order.`);
-      break;
-    }
-    if (step.thought) log("think", step.thought);
-    if (step.action === "finish") break;
-
-    messages.push({ role: "assistant", content: JSON.stringify(step) });
-    if (!step.tool) {
-      messages.push({ role: "user", content: 'You must name a tool, or reply {"action":"finish"}.' });
-    } else if (done.has(step.tool)) {
-      messages.push({ role: "user", content: `${step.tool} already ran. Call a different tool or finish.` });
-    } else {
-      const observation = await exec(step.tool, "tool");
-      messages.push({ role: "user", content: `Observation from ${step.tool}:\n${observation}\nWhat next?` });
     }
   }
 
@@ -237,7 +234,7 @@ export async function runAgent(input: AgentInput, emit: (s: TraceStep) => void =
   const checks = ctx.checks;
 
   // STEP 2 - writer: drafts titles, meta descriptions, headings and recommendations.
-  const write = async (fix?: { previous: WriterOutput; problems: string[] }) => {
+  const write = async (fix?: { previous: WriterOutput; problems: string[] }, timeoutMs = 20_000) => {
     const msgs: ChatMessage[] = [
       { role: "system", content: WRITER_SYSTEM },
       { role: "user", content: writerPrompt(input, page, keywords, checks.checks) },
@@ -248,20 +245,24 @@ export async function runAgent(input: AgentInput, emit: (s: TraceStep) => void =
         { role: "user", content: `A reviewer found these problems:\n- ${fix.problems.join("\n- ")}\nReturn the complete corrected JSON object.` }
       );
     }
-    const r = await llmJSON(msgs, WriterSchema, 0.5);
+    const r = await llmJSON(msgs, WriterSchema, 0.5, timeoutMs);
     providers.add(r.provider);
     return r.data;
   };
 
   log("write", "Drafting titles, meta descriptions, headings and recommendations");
-  let out = await write();
+  let out = await write(undefined, Math.min(22_000, Math.max(8_000, remaining() - 2_000)));
 
   // STEP 3 - critic: verify the hard rules; send the draft back to the writer if it fails.
   let problems = critique(out, input.targetKeyword);
   for (let attempt = 1; problems.length > 0 && attempt <= MAX_FIXES; attempt++) {
+    if (remaining() < 10_000) {
+      log("warn", "Skipping extra rewrite to finish within the server time limit.");
+      break;
+    }
     log("critic", `Found ${problems.length} problem(s), e.g. ${problems[0]} Asking the writer to fix it (attempt ${attempt}/${MAX_FIXES}).`);
     try {
-      out = await write({ previous: out, problems });
+      out = await write({ previous: out, problems }, Math.min(16_000, Math.max(5_000, remaining() - 2_000)));
     } catch (e) {
       log("warn", `Rewrite failed (${errMsg(e).slice(0, 120)}); keeping the previous draft.`);
       break;
@@ -296,6 +297,7 @@ export async function regenerateOne(a: {
   current: string;
   instruction?: string;
 }): Promise<{ text: string; provider: string }> {
+  const deadline = Date.now() + 45_000;
   const base: ChatMessage[] = [
     { role: "system", content: REWRITE_SYSTEM },
     { role: "user", content: rewritePrompt(a) },
@@ -304,7 +306,9 @@ export async function regenerateOne(a: {
   let text = a.current;
   let provider = "";
   for (let i = 0; i <= MAX_FIXES; i++) {
-    const r = await llmJSON(msgs, RewriteSchema, 0.8);
+    const left = deadline - Date.now();
+    if (i > 0 && left < 6_000) break;
+    const r = await llmJSON(msgs, RewriteSchema, 0.8, Math.min(16_000, Math.max(4_000, left)));
     text = r.data.text;
     provider = r.provider;
     const problems = singleProblems(a.type, a.label, text, a.target);

@@ -1,18 +1,17 @@
 import { LIMITS, type AgentInput, type Check, type KeywordStat, type PageData, type SuggestionType } from "@/lib/types";
 
-// ---------- 1. Agent loop: the model decides which tool to run next ----------
+// ---------- 1. Agent planner: the model decides the ordered tool plan in one turn ----------
 
-export const AGENT_SYSTEM = `You are an SEO audit agent. You investigate a web page by calling tools one at a time. When you have gathered enough information, you stop and a separate writer produces the recommendations.
+export const AGENT_SYSTEM = `You are an SEO audit agent. Plan which tools to run in order before a separate writer produces recommendations.
 
 Available tools:
-- fetch_page: downloads the page URL and extracts title, meta description, headings, text, links and images. Required first when the input is a URL.
+- fetch_page: downloads the page URL and extracts title, meta description, headings, text, links and images. Required first when the input is a URL and the page is not loaded yet.
 - keyword_stats: measures how often the target and related keywords appear and where (title, meta, H1, intro, subheadings, URL).
 - technical_check: runs rule-based SEO checks and returns pass/fail results with a score.
 
-Respond with ONE JSON object per turn and nothing else.
-To call a tool: {"thought": "<one short sentence of reasoning>", "action": "tool", "tool": "<tool name>"}
-When finished: {"thought": "<one short sentence>", "action": "finish"}
-Call each tool at most once.`;
+Respond with ONE JSON object and nothing else:
+{"thought": "<one short sentence of reasoning>", "tools": ["<tool1>", "<tool2>"]}
+List each needed tool at most once, in execution order.`;
 
 export function agentTask(input: AgentInput, page: PageData | null) {
   return [
@@ -21,8 +20,8 @@ export function agentTask(input: AgentInput, page: PageData | null) {
     input.url ? `URL: ${input.url}` : "",
     `Target keyword: "${input.targetKeyword}"`,
     `Related keywords: ${input.relatedKeywords.length ? input.relatedKeywords.join(", ") : "none"}`,
-    page ? `The pasted content is already loaded (${page.wordCount} words), so fetch_page is not needed.` : "The page has not been fetched yet.",
-    "Which tool should be called first?",
+    page ? `The page is already loaded (${page.wordCount} words), so fetch_page is not needed.` : "The page has not been fetched yet.",
+    "Which tools should run and in what order?",
   ]
     .filter(Boolean)
     .join("\n");
