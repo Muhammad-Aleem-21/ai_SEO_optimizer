@@ -3,8 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import AgentTrace from "@/components/AgentTrace";
+import AuditReport from "@/components/AuditReport";
 import { api, btnGhost, btnPrimary, cardCls, inputCls } from "@/lib/client";
-import type { TraceStep } from "@/lib/types";
+import type { AuditDetail, TraceStep } from "@/lib/types";
 
 export interface AuditFormInitial {
   projectName?: string;
@@ -14,29 +15,69 @@ export interface AuditFormInitial {
 
 type StreamMsg =
   | ({ type: "step" } & TraceStep)
-  | { type: "done"; id: string }
+  | { type: "done"; id?: string; audit?: AuditDetail }
   | { type: "error"; message: string };
 
-export default function AuditForm({ initial = {} }: { initial?: AuditFormInitial }) {
+interface PlanMeta {
+  projects: { id: string; name: string }[];
+  plan: "free" | "pro";
+  siteLimit: number;
+  sitesUsed: number;
+}
+
+export default function AuditForm({
+  initial = {},
+  loggedIn = true,
+}: {
+  initial?: AuditFormInitial;
+  loggedIn?: boolean;
+}) {
   const router = useRouter();
   const [projectName, setProjectName] = useState(initial.projectName ?? "");
   const [mode, setMode] = useState<"url" | "text">(initial.mode ?? "url");
   const [url, setUrl] = useState(initial.url ?? "");
   const [content, setContent] = useState("");
   const [projects, setProjects] = useState<string[]>([]);
+  const [planInfo, setPlanInfo] = useState<{ plan: "free" | "pro"; siteLimit: number; sitesUsed: number } | null>(null);
   const [running, setRunning] = useState(false);
   const [steps, setSteps] = useState<TraceStep[]>([]);
   const [error, setError] = useState("");
+  const [paywall, setPaywall] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
+  const [guestAudit, setGuestAudit] = useState<AuditDetail | null>(null);
 
   useEffect(() => {
-    api<{ projects: { id: string; name: string }[] }>("/api/audits?projects=1")
-      .then((d) => setProjects(d.projects.map((p) => p.name)))
+    if (!loggedIn) return;
+    api<PlanMeta>("/api/audits?projects=1")
+      .then((d) => {
+        setProjects(d.projects.map((p) => p.name));
+        setPlanInfo({ plan: d.plan, siteLimit: d.siteLimit, sitesUsed: d.sitesUsed });
+      })
       .catch(() => {});
-  }, []);
+  }, [loggedIn]);
+
+  async function startUpgrade() {
+    setUpgrading(true);
+    setError("");
+    try {
+      const data = await api<{ url?: string; alreadyPro?: boolean }>("/api/billing", { method: "POST" });
+      if (data.alreadyPro) {
+        setPaywall(false);
+        setPlanInfo((p) => (p ? { ...p, plan: "pro" } : p));
+      } else if (data.url) {
+        window.location.href = data.url;
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start payment checkout");
+    } finally {
+      setUpgrading(false);
+    }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
+    setPaywall(false);
     setSteps([]);
     setRunning(true);
 
@@ -57,6 +98,9 @@ export default function AuditForm({ initial = {} }: { initial?: AuditFormInitial
       }
       if (!res.ok || !res.body) {
         const data = await res.json().catch(() => ({}));
+        if (res.status === 402 || data.code === "PAYMENT_REQUIRED") {
+          setPaywall(true);
+        }
         throw new Error(data.error ?? `Request failed (${res.status})`);
       }
 
@@ -78,7 +122,12 @@ export default function AuditForm({ initial = {} }: { initial?: AuditFormInitial
           else if (msg.type === "error") throw new Error(msg.message);
           else if (msg.type === "done") {
             finished = true;
-            router.push(`/audit/${msg.id}`);
+            if (msg.id) {
+              router.push(`/audit/${msg.id}`);
+            } else if (msg.audit) {
+              setGuestAudit(msg.audit);
+              setRunning(false);
+            }
           }
         }
       }
@@ -89,62 +138,112 @@ export default function AuditForm({ initial = {} }: { initial?: AuditFormInitial
     }
   }
 
+  if (guestAudit) {
+    return (
+      <AuditReport
+        audit={guestAudit}
+        guest
+        onNewAudit={() => {
+          setGuestAudit(null);
+          setSteps([]);
+          setError("");
+        }}
+      />
+    );
+  }
+
   const tab = (active: boolean) =>
     `rounded-lg px-3 py-1.5 text-sm font-medium ${active ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`;
 
   return (
-    <div className="grid gap-6 lg:grid-cols-5">
-      <form onSubmit={submit} className={`${cardCls} space-y-4 lg:col-span-3`}>
-        <h1 className="text-xl font-semibold">New SEO audit</h1>
-
-        <label className="block text-sm">
-          <span className="mb-1 block font-medium">Project name</span>
-          <input
-            list="project-names"
-            className={inputCls}
-            value={projectName}
-            onChange={(e) => setProjectName(e.target.value)}
-            placeholder="e.g. Pricing page (defaults to the site's domain)"
-            disabled={running}
-          />
-          <datalist id="project-names">{projects.map((p) => <option key={p} value={p} />)}</datalist>
-        </label>
-
-        <div>
-          <div className="mb-2 flex gap-2">
-            <button type="button" className={tab(mode === "url")} onClick={() => setMode("url")} disabled={running}>Page URL</button>
-            <button type="button" className={tab(mode === "text")} onClick={() => setMode("text")} disabled={running}>Paste content</button>
+    <div className="space-y-4">
+      {!loggedIn ? (
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+          <strong>Guest mode:</strong> You can run audits multiple times without logging in, but nothing will be saved.
+        </div>
+      ) : (
+        planInfo && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+            <span>
+              {planInfo.plan === "pro"
+                ? "Pro plan · Unlimited saved sites"
+                : `Free plan · ${planInfo.sitesUsed} of ${planInfo.siteLimit} saved sites used`}
+            </span>
+            {planInfo.plan === "free" && planInfo.sitesUsed >= planInfo.siteLimit && (
+              <button type="button" onClick={startUpgrade} disabled={upgrading} className="font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                {upgrading ? "Opening checkout..." : "Upgrade to Pro for more sites"}
+              </button>
+            )}
           </div>
-          {mode === "url" ? (
-            <input className={inputCls} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/your-page" required disabled={running} />
-          ) : (
-            <textarea
-              className={`${inputCls} h-48 font-mono`}
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              placeholder="Paste your page content here. Plain text, Markdown headings (# H1, ## H2) or full HTML all work."
-              required
+        )
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-5">
+        <form onSubmit={submit} className={`${cardCls} space-y-4 lg:col-span-3`}>
+          <h1 className="text-xl font-semibold">New SEO audit</h1>
+
+          <label className="block text-sm">
+            <span className="mb-1 block font-medium">Project name</span>
+            <input
+              list="project-names"
+              className={inputCls}
+              value={projectName}
+              onChange={(e) => setProjectName(e.target.value)}
+              placeholder="e.g. Pricing page (defaults to the site's domain)"
               disabled={running}
             />
+            <datalist id="project-names">{projects.map((p) => <option key={p} value={p} />)}</datalist>
+          </label>
+
+          <div>
+            <div className="mb-2 flex gap-2">
+              <button type="button" className={tab(mode === "url")} onClick={() => setMode("url")} disabled={running}>Page URL</button>
+              <button type="button" className={tab(mode === "text")} onClick={() => setMode("text")} disabled={running}>Paste content</button>
+            </div>
+            {mode === "url" ? (
+              <input className={inputCls} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/your-page" required disabled={running} />
+            ) : (
+              <textarea
+                className={`${inputCls} h-48 font-mono`}
+                value={content}
+                onChange={(e) => setContent(e.target.value)}
+                placeholder="Paste your page content here. Plain text, Markdown headings (# H1, ## H2) or full HTML all work."
+                required
+                disabled={running}
+              />
+            )}
+          </div>
+
+          {error && (
+            <div className="space-y-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
+              <p>{error}</p>
+              {paywall && (
+                <button type="button" onClick={startUpgrade} disabled={upgrading} className={btnPrimary}>
+                  {upgrading ? "Opening checkout..." : "Pay & upgrade to Pro"}
+                </button>
+              )}
+            </div>
           )}
-        </div>
 
-        {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
+          <div className="flex gap-2">
+            <button type="submit" disabled={running} className={btnPrimary}>{running ? "Agent is working..." : "Run audit"}</button>
+            {!running && (
+              <button type="button" className={btnGhost} onClick={() => router.push(loggedIn ? "/dashboard" : "/")}>
+                Cancel
+              </button>
+            )}
+          </div>
+        </form>
 
-        <div className="flex gap-2">
-          <button type="submit" disabled={running} className={btnPrimary}>{running ? "Agent is working..." : "Run audit"}</button>
-          {!running && <button type="button" className={btnGhost} onClick={() => router.push("/dashboard")}>Cancel</button>}
-        </div>
-      </form>
-
-      <aside className={`${cardCls} lg:col-span-2`}>
-        <h2 className="mb-3 font-semibold">Agent activity</h2>
-        {steps.length === 0 && !running ? (
-          <p className="text-sm text-slate-500">When you run an audit, every step the agent takes appears here in real time.</p>
-        ) : (
-          <AgentTrace steps={steps} running={running} />
-        )}
-      </aside>
+        <aside className={`${cardCls} lg:col-span-2`}>
+          <h2 className="mb-3 font-semibold">Agent activity</h2>
+          {steps.length === 0 && !running ? (
+            <p className="text-sm text-slate-500">When you run an audit, every step the agent takes appears here in real time.</p>
+          ) : (
+            <AgentTrace steps={steps} running={running} />
+          )}
+        </aside>
+      </div>
     </div>
   );
 }

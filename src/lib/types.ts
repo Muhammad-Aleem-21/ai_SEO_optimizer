@@ -104,6 +104,7 @@ export interface AuditDetail {
   inputType: "url" | "text";
   url?: string;
   targetKeyword: string;
+  keywordConfidence?: number;
   relatedKeywords: string[];
   page: PageData;
   keywords: KeywordStat[];

@@ -11,11 +11,16 @@ interface DashboardData {
   audits: AuditSummary[]; // newest first
   projects: { id: string; name: string }[];
   saved: SavedSuggestion[];
+  plan?: "free" | "pro";
+  siteLimit?: number;
+  sitesUsed?: number;
 }
 
 export default function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState("");
+  const [billingMsg, setBillingMsg] = useState("");
+  const [upgrading, setUpgrading] = useState(false);
   const [projectId, setProjectId] = useState("all");
 
   const load = useCallback(() => {
@@ -24,6 +29,33 @@ export default function DashboardPage() {
       .catch((e) => setError(e instanceof Error ? e.message : "Could not load dashboard"));
   }, []);
   useEffect(load, [load]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tracker = params.get("tracker");
+    if (params.get("checkout") === "success" && tracker) {
+      api<{ plan: string }>(`/api/billing?tracker=${encodeURIComponent(tracker)}`)
+        .then(() => {
+          setBillingMsg("Pro plan activated via Safepay! You can now save unlimited sites.");
+          load();
+        })
+        .catch((e) => setBillingMsg(e instanceof Error ? e.message : "Could not verify payment"));
+    }
+  }, [load]);
+
+  async function upgrade() {
+    setUpgrading(true);
+    setBillingMsg("");
+    try {
+      const res = await api<{ url?: string; alreadyPro?: boolean }>("/api/billing", { method: "POST" });
+      if (res.url) window.location.href = res.url;
+      else if (res.alreadyPro) load();
+    } catch (e) {
+      setBillingMsg(e instanceof Error ? e.message : "Could not start payment checkout");
+    } finally {
+      setUpgrading(false);
+    }
+  }
 
   const filtered = useMemo(
     () => (data ? data.audits.filter((a) => projectId === "all" || a.projectId === projectId) : []),
@@ -74,10 +106,32 @@ export default function DashboardPage() {
     <>
       <Navbar />
       <main className="mx-auto w-full max-w-6xl flex-1 space-y-6 px-6 py-8">
-        <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-semibold">Dashboard</h1>
-          <Link href="/audit/new" className={btnPrimary}>New audit</Link>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-semibold">Dashboard</h1>
+            {data && (
+              <p className="mt-0.5 text-xs text-slate-500">
+                {data.plan === "pro"
+                  ? "Pro plan · Unlimited saved sites"
+                  : `Free plan · ${data.sitesUsed ?? projectCards.length} of ${data.siteLimit ?? 2} sites used`}
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {data && data.plan !== "pro" && (data.sitesUsed ?? 0) >= (data.siteLimit ?? 2) && (
+              <button onClick={upgrade} disabled={upgrading} className={btnGhost}>
+                {upgrading ? "Opening checkout..." : "Pay & upgrade"}
+              </button>
+            )}
+            <Link href="/audit/new" className={btnPrimary}>New audit</Link>
+          </div>
         </div>
+
+        {billingMsg && (
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-sm text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950/30 dark:text-indigo-200">
+            {billingMsg}
+          </div>
+        )}
 
         {!data ? (
           <p className="text-slate-500">Loading...</p>

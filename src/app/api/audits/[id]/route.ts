@@ -4,14 +4,40 @@ import { z } from "zod";
 import { regenerateOne } from "@/agent/agent";
 import { getUserId, unauthorized } from "@/lib/auth";
 import { connectDB } from "@/lib/db";
+import { computeKeywordStats, runChecks } from "@/lib/seo";
 import type { AuditDetail } from "@/lib/types";
-import { Audit, toSuggestion } from "@/models/Audit";
+import { Audit, toSuggestion, type AuditDoc } from "@/models/Audit";
 import { Project } from "@/models/Project";
 
 export const maxDuration = 60;
 
 type Ctx = { params: Promise<{ id: string }> };
 const notFound = () => NextResponse.json({ error: "Audit not found" }, { status: 404 });
+
+function toDetail(
+  a: AuditDoc & { _id: mongoose.Types.ObjectId },
+  projectName: string
+): AuditDetail {
+  return {
+    id: String(a._id),
+    projectId: String(a.projectId),
+    projectName,
+    inputType: a.inputType,
+    url: a.url,
+    targetKeyword: a.targetKeyword,
+    keywordConfidence: a.keywordConfidence,
+    relatedKeywords: a.relatedKeywords,
+    page: a.page,
+    keywords: a.stats.keywords,
+    checks: a.stats.checks,
+    score: a.score,
+    weaknesses: a.weaknesses,
+    suggestions: a.suggestions.map(toSuggestion),
+    trace: a.trace,
+    providers: a.providers,
+    createdAt: new Date(a.createdAt).toISOString(),
+  };
+}
 
 /** GET - full audit with suggestions, checks and agent trace. */
 export async function GET(_req: NextRequest, { params }: Ctx) {
@@ -25,40 +51,63 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
   if (!a) return notFound();
   const project = await Project.findById(a.projectId).lean();
 
-  const detail: AuditDetail = {
-    id: String(a._id),
-    projectId: String(a.projectId),
-    projectName: project?.name ?? "Project",
-    inputType: a.inputType,
-    url: a.url,
-    targetKeyword: a.targetKeyword,
-    relatedKeywords: a.relatedKeywords,
-    page: a.page,
-    keywords: a.stats.keywords,
-    checks: a.stats.checks,
-    score: a.score,
-    weaknesses: a.weaknesses,
-    suggestions: a.suggestions.map(toSuggestion),
-    trace: a.trace,
-    providers: a.providers,
-    createdAt: new Date(a.createdAt).toISOString(),
-  };
-  return NextResponse.json({ audit: detail });
+  return NextResponse.json({ audit: toDetail(a, project?.name ?? "Project") });
 }
 
-const PatchBody = z.object({
+const SuggestionPatch = z.object({
   suggestionId: z.string(),
   text: z.string().trim().min(1).max(2000).optional(),
   saved: z.boolean().optional(),
 });
 
-/** PATCH - edit a suggestion's text and/or toggle its saved flag. */
+const KeywordsPatch = z.object({
+  targetKeyword: z.string().trim().min(1, "Enter a primary keyword").max(100),
+  relatedKeywords: z.array(z.string().trim().min(1).max(100)).max(15).default([]),
+});
+
+const PatchBody = z.union([SuggestionPatch, KeywordsPatch]);
+
+/** PATCH - edit a suggestion, toggle saved, or update the audit's detected keywords. */
 export async function PATCH(req: NextRequest, { params }: Ctx) {
   const userId = await getUserId();
   if (!userId) return unauthorized();
   const { id } = await params;
   const parsed = PatchBody.safeParse(await req.json().catch(() => null));
-  if (!parsed.success || !mongoose.isValidObjectId(id) || !mongoose.isValidObjectId(parsed.data.suggestionId)) {
+  if (!parsed.success || !mongoose.isValidObjectId(id)) {
+    return NextResponse.json({ error: parsed.success ? "Invalid request" : parsed.error.issues[0]?.message ?? "Invalid request" }, { status: 400 });
+  }
+
+  await connectDB();
+
+  if ("targetKeyword" in parsed.data) {
+    const audit = await Audit.findOne({ _id: id, userId });
+    if (!audit) return notFound();
+
+    const targetKeyword = parsed.data.targetKeyword;
+    const seen = new Set<string>([targetKeyword.toLowerCase()]);
+    const related = parsed.data.relatedKeywords.filter((k) => {
+      const key = k.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+
+    const keywords = computeKeywordStats(audit.page, targetKeyword, related);
+    const { checks, score } = runChecks(audit.page, keywords);
+
+    audit.targetKeyword = targetKeyword;
+    audit.relatedKeywords = related;
+    audit.keywordConfidence = undefined;
+    audit.stats = { keywords, checks };
+    audit.score = score;
+    await audit.save();
+
+    await Project.updateOne({ _id: audit.projectId, userId }, { $set: { targetKeyword, relatedKeywords: related } });
+    const project = await Project.findById(audit.projectId).lean();
+    return NextResponse.json({ audit: toDetail(audit.toObject(), project?.name ?? "Project") });
+  }
+
+  if (!mongoose.isValidObjectId(parsed.data.suggestionId)) {
     return NextResponse.json({ error: "Invalid request" }, { status: 400 });
   }
   const { suggestionId, text, saved } = parsed.data;
@@ -67,7 +116,6 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
   if (saved !== undefined) set["suggestions.$.saved"] = saved;
   if (Object.keys(set).length === 0) return NextResponse.json({ error: "Nothing to update" }, { status: 400 });
 
-  await connectDB();
   const res = await Audit.updateOne({ _id: id, userId, "suggestions._id": suggestionId }, { $set: set });
   if (res.matchedCount === 0) return notFound();
   return NextResponse.json({ ok: true });
@@ -102,6 +150,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
       type: current.type,
       label: current.label,
       current: current.text,
+      siblings: audit.suggestions.filter((s) => s.type === current.type).map((s) => s.text),
       instruction: parsed.data.instruction || undefined,
     });
     await Audit.updateOne(

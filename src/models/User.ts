@@ -1,9 +1,12 @@
 import { Schema, model, models, type Model } from "mongoose";
+import type { UserPlan } from "@/lib/plans";
 
 export interface UserDoc {
   name?: string;
   email: string;
   passwordHash: string;
+  plan?: UserPlan;
+  safepayTracker?: string;
 }
 
 const UserSchema = new Schema<UserDoc>(
@@ -11,6 +14,8 @@ const UserSchema = new Schema<UserDoc>(
     name: { type: String, trim: true },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     passwordHash: { type: String, required: true },
+    plan: { type: String, enum: ["free", "pro"], default: "free" },
+    safepayTracker: { type: String },
   },
   { timestamps: true }
 );

@@ -7,8 +7,9 @@ export function proxy(req: NextRequest) {
   const loggedIn = req.cookies.has("token");
   const { pathname } = req.nextUrl;
   const isAuthPage = pathname === "/login" || pathname === "/register";
+  const isGuestAudit = pathname === "/audit/new";
 
-  if (!loggedIn && !isAuthPage) return NextResponse.redirect(new URL("/login", req.url));
+  if (!loggedIn && !isAuthPage && !isGuestAudit) return NextResponse.redirect(new URL("/login", req.url));
   if (loggedIn && isAuthPage) return NextResponse.redirect(new URL("/dashboard", req.url));
   return NextResponse.next();
 }

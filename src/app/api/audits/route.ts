@@ -3,9 +3,11 @@ import { z } from "zod";
 import { runAgent } from "@/agent/agent";
 import { getUserId, unauthorized } from "@/lib/auth";
 import { connectDB } from "@/lib/db";
-import type { AuditSummary, SavedSuggestion } from "@/lib/types";
+import { FREE_SITE_LIMIT, getUsedSiteKeys, normalizeSiteKey } from "@/lib/plans";
+import type { AuditDetail, AuditSummary, SavedSuggestion } from "@/lib/types";
 import { Audit } from "@/models/Audit";
 import { Project } from "@/models/Project";
+import { User } from "@/models/User";
 
 export const maxDuration = 60; // seconds (Vercel); agent audits take 10-40s
 
@@ -29,16 +31,24 @@ const Body = z.object({
   relatedKeywords: z.array(z.string().trim().min(1).max(100)).max(15).default([]),
 });
 
-/** GET /api/audits            -> audits, projects and saved suggestions for the dashboard
- *  GET /api/audits?projects=1 -> just the project list (used by the audit form) */
+/** GET /api/audits            -> audits, projects, saved suggestions and plan info for the dashboard
+ *  GET /api/audits?projects=1 -> just the project list and plan info (used by the audit form) */
 export async function GET(req: NextRequest) {
   const userId = await getUserId();
   if (!userId) return unauthorized();
   await connectDB();
 
-  const projects = await Project.find({ userId }).sort({ updatedAt: -1 }).lean();
+  const [projects, user] = await Promise.all([
+    Project.find({ userId }).sort({ updatedAt: -1 }).lean(),
+    User.findById(userId).select("plan").lean(),
+  ]);
   const projectList = projects.map((p) => ({ id: String(p._id), name: p.name }));
-  if (req.nextUrl.searchParams.get("projects")) return NextResponse.json({ projects: projectList });
+  const plan = user?.plan === "pro" ? "pro" : "free";
+  const sitesUsed = getUsedSiteKeys(projects).size;
+
+  if (req.nextUrl.searchParams.get("projects")) {
+    return NextResponse.json({ projects: projectList, plan, siteLimit: FREE_SITE_LIMIT, sitesUsed });
+  }
 
   const docs = await Audit.find({ userId }).select("-page -trace -stats").sort({ createdAt: -1 }).limit(200).lean();
   const names = new Map(projectList.map((p) => [p.id, p.name]));
@@ -70,13 +80,13 @@ export async function GET(req: NextRequest) {
       }))
   );
 
-  return NextResponse.json({ audits, projects: projectList, saved: saved.slice(0, 12) });
+  return NextResponse.json({ audits, projects: projectList, saved: saved.slice(0, 12), plan, siteLimit: FREE_SITE_LIMIT, sitesUsed });
 }
 
-/** POST /api/audits - runs the agent and streams its steps as newline-delimited JSON. */
+/** POST /api/audits - runs the agent and streams its steps as newline-delimited JSON.
+ *  Logged-out guests can run unlimited audits without saving; logged-in free users can save up to 2 sites. */
 export async function POST(req: NextRequest) {
   const userId = await getUserId();
-  if (!userId) return unauthorized();
 
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) {
@@ -97,11 +107,39 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Paste at least 100 characters of content" }, { status: 400 });
   }
 
-  if (rateLimited(userId)) {
+  const limiterKey = userId ?? `guest:${req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "anon"}`;
+  if (rateLimited(limiterKey)) {
     return NextResponse.json({ error: "Audit limit reached (20 per hour). Try again later." }, { status: 429 });
   }
 
-  await connectDB();
+  let host = "";
+  try {
+    host = url ? new URL(url).hostname : "";
+  } catch {}
+  const projectName = body.projectName || host || "Untitled project";
+
+  if (userId) {
+    await connectDB();
+    const [user, existingProjects] = await Promise.all([
+      User.findById(userId).select("plan").lean(),
+      Project.find({ userId }).select("name url").lean(),
+    ]);
+    const plan = user?.plan === "pro" ? "pro" : "free";
+    const usedSites = getUsedSiteKeys(existingProjects);
+    const currentSite = normalizeSiteKey(url, projectName);
+
+    if (plan !== "pro" && !usedSites.has(currentSite) && usedSites.size >= FREE_SITE_LIMIT) {
+      return NextResponse.json(
+        {
+          error: `Free plan limit reached: you can use up to ${FREE_SITE_LIMIT} sites with a free account. Upgrade and pay to unlock unlimited sites.`,
+          code: "PAYMENT_REQUIRED",
+          siteLimit: FREE_SITE_LIMIT,
+          sitesUsed: usedSites.size,
+        },
+        { status: 402 }
+      );
+    }
+  }
 
   const keywords = [...new Set(body.relatedKeywords.filter((k) => k.toLowerCase() !== body.targetKeyword.toLowerCase()))];
   const encoder = new TextEncoder();
@@ -125,11 +163,30 @@ export async function POST(req: NextRequest) {
           (step) => send({ type: "step", ...step })
         );
 
-        let host = "";
-        try {
-          host = url ? new URL(url).hostname : "";
-        } catch {}
-        const projectName = body.projectName || host || "Untitled project";
+        if (!userId) {
+          const guestAudit: AuditDetail = {
+            id: "guest",
+            projectId: "guest",
+            projectName,
+            inputType: body.inputType,
+            url,
+            targetKeyword: result.targetKeyword,
+            keywordConfidence: result.keywordConfidence,
+            relatedKeywords: result.relatedKeywords,
+            page: { ...result.page, text: result.page.text.slice(0, 8000) },
+            keywords: result.keywords,
+            checks: result.checks,
+            score: result.score,
+            weaknesses: result.weaknesses,
+            suggestions: result.suggestions.map((s, idx) => ({ id: `guest-${idx}`, ...s })),
+            trace: result.trace,
+            providers: result.providers,
+            createdAt: new Date().toISOString(),
+          };
+          send({ type: "done", audit: guestAudit });
+          return;
+        }
+
         const project = await Project.findOneAndUpdate(
           { userId, name: projectName },
           { $set: { url, targetKeyword: result.targetKeyword, relatedKeywords: result.relatedKeywords } },
@@ -142,6 +199,7 @@ export async function POST(req: NextRequest) {
           inputType: body.inputType,
           url,
           targetKeyword: result.targetKeyword,
+          keywordConfidence: result.keywordConfidence,
           relatedKeywords: result.relatedKeywords,
           page: { ...result.page, text: result.page.text.slice(0, 8000) },
           stats: { keywords: result.keywords, checks: result.checks },

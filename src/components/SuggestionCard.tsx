@@ -20,10 +20,12 @@ export default function SuggestionCard({
   auditId,
   suggestion,
   onChange,
+  readOnly = false,
 }: {
   auditId: string;
   suggestion: Suggestion;
   onChange: (s: Suggestion) => void;
+  readOnly?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(suggestion.text);
@@ -128,21 +130,26 @@ export default function SuggestionCard({
       {error && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{error}</p>}
 
       <div className="mt-3 flex flex-wrap gap-2">
-        {editing ? (
-          <>
-            <button className={`${small} bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50`} onClick={saveEdit} disabled={busy === "edit"}>
-              {busy === "edit" ? "Saving..." : "Save edit"}
-            </button>
-            <button className={ghostSmall} onClick={() => { setEditing(false); setDraft(suggestion.text); }}>Cancel</button>
-          </>
-        ) : (
-          <button className={ghostSmall} onClick={() => { setDraft(suggestion.text); setEditing(true); }}>Edit</button>
+        {!readOnly &&
+          (editing ? (
+            <>
+              <button className={`${small} bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50`} onClick={saveEdit} disabled={busy === "edit"}>
+                {busy === "edit" ? "Saving..." : "Save edit"}
+              </button>
+              <button className={ghostSmall} onClick={() => { setEditing(false); setDraft(suggestion.text); }}>Cancel</button>
+            </>
+          ) : (
+            <button className={ghostSmall} onClick={() => { setDraft(suggestion.text); setEditing(true); }}>Edit</button>
+          ))}
+        {!readOnly && (
+          <button className={ghostSmall} onClick={() => setAskRegen((v) => !v)} disabled={busy === "regen"}>Regenerate</button>
         )}
-        <button className={ghostSmall} onClick={() => setAskRegen((v) => !v)} disabled={busy === "regen"}>Regenerate</button>
         <button className={ghostSmall} onClick={copy}>{copied ? "Copied" : "Copy"}</button>
-        <button className={`${ghostSmall} ${suggestion.saved ? "!border-indigo-500 !text-indigo-600 dark:!text-indigo-400" : ""}`} onClick={toggleSaved} disabled={busy === "save"}>
-          {suggestion.saved ? "Unsave" : "Save"}
-        </button>
+        {!readOnly && (
+          <button className={`${ghostSmall} ${suggestion.saved ? "!border-indigo-500 !text-indigo-600 dark:!text-indigo-400" : ""}`} onClick={toggleSaved} disabled={busy === "save"}>
+            {suggestion.saved ? "Unsave" : "Save"}
+          </button>
+        )}
       </div>
     </div>
   );

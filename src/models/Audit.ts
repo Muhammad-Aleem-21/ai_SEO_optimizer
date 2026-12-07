@@ -24,6 +24,7 @@ export interface AuditDoc {
   inputType: "url" | "text";
   url?: string;
   targetKeyword: string;
+  keywordConfidence?: number;
   relatedKeywords: string[];
   page: PageData;
   stats: { keywords: KeywordStat[]; checks: Check[] };
@@ -53,6 +54,7 @@ const AuditSchema = new Schema(
     inputType: { type: String, enum: ["url", "text"], required: true },
     url: String,
     targetKeyword: { type: String, required: true },
+    keywordConfidence: Number,
     relatedKeywords: { type: [String], default: [] },
     page: { type: Schema.Types.Mixed, required: true }, // snapshot of the analysed page
     stats: { type: Schema.Types.Mixed, required: true }, // keyword stats + rule checks
