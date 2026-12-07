@@ -10,8 +10,6 @@ export interface AuditFormInitial {
   projectName?: string;
   mode?: "url" | "text";
   url?: string;
-  targetKeyword?: string;
-  related?: string;
 }
 
 type StreamMsg =
@@ -25,8 +23,6 @@ export default function AuditForm({ initial = {} }: { initial?: AuditFormInitial
   const [mode, setMode] = useState<"url" | "text">(initial.mode ?? "url");
   const [url, setUrl] = useState(initial.url ?? "");
   const [content, setContent] = useState("");
-  const [target, setTarget] = useState(initial.targetKeyword ?? "");
-  const [related, setRelated] = useState(initial.related ?? "");
   const [projects, setProjects] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
   const [steps, setSteps] = useState<TraceStep[]>([]);
@@ -53,8 +49,6 @@ export default function AuditForm({ initial = {} }: { initial?: AuditFormInitial
           inputType: mode,
           url: mode === "url" ? url : undefined,
           content: mode === "text" ? content : undefined,
-          targetKeyword: target,
-          relatedKeywords: related.split(",").map((k) => k.trim()).filter(Boolean),
         }),
       });
       if (res.status === 401) {
@@ -134,15 +128,6 @@ export default function AuditForm({ initial = {} }: { initial?: AuditFormInitial
             />
           )}
         </div>
-
-        <label className="block text-sm">
-          <span className="mb-1 block font-medium">Target keyword <span className="font-normal text-slate-500">(optional)</span></span>
-          <input className={inputCls} value={target} onChange={(e) => setTarget(e.target.value)} placeholder="Leave empty and the AI will detect it" disabled={running} />
-        </label>
-        <label className="block text-sm">
-          <span className="mb-1 block font-medium">Related keywords <span className="font-normal text-slate-500">(optional)</span></span>
-          <input className={inputCls} value={related} onChange={(e) => setRelated(e.target.value)} placeholder="Comma separated, e.g. task tracking, team collaboration" disabled={running} />
-        </label>
 
         {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>}
 

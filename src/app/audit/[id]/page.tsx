@@ -71,8 +71,6 @@ export default function AuditPage() {
 
   const rerun = new URLSearchParams({
     project: audit.projectName,
-    keyword: audit.targetKeyword,
-    related: audit.relatedKeywords.join(", "),
     mode: audit.inputType,
     ...(audit.url ? { url: audit.url } : {}),
   });

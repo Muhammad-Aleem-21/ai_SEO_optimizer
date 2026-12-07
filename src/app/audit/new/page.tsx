@@ -12,8 +12,6 @@ export default async function NewAuditPage({ searchParams }: { searchParams: Pro
             projectName: sp.project,
             mode: sp.mode === "text" ? "text" : "url",
             url: sp.url,
-            targetKeyword: sp.keyword,
-            related: sp.related,
           }}
         />
       </main>
