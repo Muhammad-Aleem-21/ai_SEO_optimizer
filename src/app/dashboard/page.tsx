@@ -32,14 +32,14 @@ export default function DashboardPage() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const tracker = params.get("tracker");
-    if (params.get("checkout") === "success" && tracker) {
-      api<{ plan: string }>(`/api/billing?tracker=${encodeURIComponent(tracker)}`)
+    const checkoutId = params.get("checkout_id");
+    if (params.get("checkout") === "success" && checkoutId) {
+      api<{ plan: string }>(`/api/billing?checkout_id=${encodeURIComponent(checkoutId)}`)
         .then(() => {
-          setBillingMsg("Pro plan activated via Safepay! You can now save unlimited sites.");
+          setBillingMsg("Pro subscription activated via Polar! You can now save unlimited sites.");
           load();
         })
-        .catch((e) => setBillingMsg(e instanceof Error ? e.message : "Could not verify payment"));
+        .catch((e) => setBillingMsg(e instanceof Error ? e.message : "Could not verify subscription payment"));
     }
   }, [load]);
 
