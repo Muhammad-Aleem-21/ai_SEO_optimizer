@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import AgentTrace from "@/components/AgentTrace";
 import SuggestionCard from "@/components/SuggestionCard";
 import { api, btnGhost, btnPrimary, cardCls, fmtDate, inputCls, scoreColor } from "@/lib/client";
 import type { AuditDetail, Suggestion } from "@/lib/types";
@@ -101,6 +100,18 @@ export default function AuditReport({
   const failedChecks = applicable.filter((c) => !c.pass);
   const earnedPoints = passedChecks.reduce((n, c) => n + c.points, 0);
   const maxPoints = applicable.reduce((n, c) => n + c.points, 0);
+  const topFixes = [...failedChecks]
+    .sort((a, b) => b.points - a.points)
+    .slice(0, 4)
+    .map((c) => ({
+      text: checkRecommendations[c.key] ?? `Fix: ${c.label}`,
+      badge: `+${c.points} pts`,
+    }));
+  const extraTips = audit.suggestions
+    .filter((s) => s.type === "content" || s.type === "keyword")
+    .slice(0, Math.max(0, 4 - topFixes.length))
+    .map((s) => ({ text: s.text, badge: s.label }));
+  const briefRecommendations = [...topFixes, ...extraTips];
 
   return (
     <div className="space-y-6">
@@ -286,12 +297,29 @@ export default function AuditReport({
         </section>
       </div>
 
-      <section className={cardCls}>
-        <details>
-          <summary className="cursor-pointer font-semibold">Agent trace ({audit.trace.length} steps{audit.providers.length ? ` · ${audit.providers.join(" + ")}` : ""})</summary>
-          <div className="mt-4"><AgentTrace steps={audit.trace} /></div>
-        </details>
-      </section>
+      {briefRecommendations.length > 0 && (
+        <section className={cardCls}>
+          <h2 className="mb-1 font-semibold">Quick recommendations to improve SEO</h2>
+          <p className="mb-3 text-xs text-slate-500">
+            {failedChecks.length > 0
+              ? "Prioritized actions based on the highest-point checks you can fix next."
+              : "All applicable rule checks passed — top optimization takeaways for this page."}
+          </p>
+          <ul className="space-y-2 text-sm">
+            {briefRecommendations.map((item, i) => (
+              <li key={i} className="flex items-start justify-between gap-3">
+                <span className="flex items-start gap-2 text-slate-700 dark:text-slate-300">
+                  <span className="font-semibold text-indigo-600 dark:text-indigo-400">{i + 1}.</span>
+                  <span>{item.text}</span>
+                </span>
+                <span className="shrink-0 rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+                  {item.badge}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }

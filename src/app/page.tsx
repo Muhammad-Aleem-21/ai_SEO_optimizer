@@ -228,7 +228,7 @@ export default function Home() {
             <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">How it works</p>
             <h2 className="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">From raw URL or draft to verified SEO fixes in seconds</h2>
             <p className="mt-2 text-slate-600 dark:text-slate-400">
-              Watch every step live in the Agent Activity trace as your page is inspected, scored, written, and reviewed.
+              Your page is inspected, scored across 15 weighted SEO checks, and paired with verified copy improvements in seconds.
             </p>
           </div>
           <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

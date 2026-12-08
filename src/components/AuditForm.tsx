@@ -2,10 +2,27 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import AgentTrace from "@/components/AgentTrace";
 import AuditReport from "@/components/AuditReport";
 import { api, btnGhost, btnPrimary, cardCls, inputCls } from "@/lib/client";
-import type { AuditDetail, TraceStep } from "@/lib/types";
+import type { AuditDetail } from "@/lib/types";
+
+const seoScoringPoints = [
+  { label: "Non-empty <title> tag exists", pts: 8, scope: "URL / HTML" },
+  { label: "Target keyword in <title>", pts: 7, scope: "URL / HTML" },
+  { label: "Non-empty meta description exists", pts: 7, scope: "URL / HTML" },
+  { label: "Target keyword in meta description", pts: 4, scope: "URL / HTML" },
+  { label: "At least one non-empty H1 exists", pts: 7, scope: "All" },
+  { label: "Target keyword in at least one H1", pts: 7, scope: "All" },
+  { label: "Target keyword in first 100 words", pts: 5, scope: "All" },
+  { label: "Keyword density 0.5%–2.5% (guideline)", pts: 7, scope: "All" },
+  { label: "At least 2 descriptive H2 subheadings", pts: 5, scope: "All" },
+  { label: "Target or related keyword in H2 or H3", pts: 5, scope: "All" },
+  { label: "At least 300 words (content guideline)", pts: 7, scope: "All" },
+  { label: "At least 50% of related keywords used", pts: 8, scope: "When present" },
+  { label: "Informative images have descriptive alt text", pts: 7, scope: "When images > 0" },
+  { label: "At least 2 crawlable internal links", pts: 8, scope: "URL only" },
+  { label: "Target keyword in URL path (- or _)", pts: 8, scope: "URL only" },
+];
 
 export interface AuditFormInitial {
   projectName?: string;
@@ -14,7 +31,7 @@ export interface AuditFormInitial {
 }
 
 type StreamMsg =
-  | ({ type: "step" } & TraceStep)
+  | { type: "step" }
   | { type: "done"; id?: string; audit?: AuditDetail }
   | { type: "error"; message: string };
 
@@ -40,7 +57,6 @@ export default function AuditForm({
   const [projects, setProjects] = useState<string[]>([]);
   const [planInfo, setPlanInfo] = useState<{ plan: "free" | "pro"; auditLimit: number; auditsUsed: number } | null>(null);
   const [running, setRunning] = useState(false);
-  const [steps, setSteps] = useState<TraceStep[]>([]);
   const [error, setError] = useState("");
   const [paywall, setPaywall] = useState(false);
   const [upgrading, setUpgrading] = useState(false);
@@ -78,7 +94,6 @@ export default function AuditForm({
     e.preventDefault();
     setError("");
     setPaywall(false);
-    setSteps([]);
     setRunning(true);
 
     try {
@@ -118,7 +133,7 @@ export default function AuditForm({
         for (const line of lines) {
           if (!line.trim()) continue;
           const msg = JSON.parse(line) as StreamMsg;
-          if (msg.type === "step") setSteps((s) => [...s, msg]);
+          if (msg.type === "step") continue;
           else if (msg.type === "error") throw new Error(msg.message);
           else if (msg.type === "done") {
             finished = true;
@@ -145,7 +160,6 @@ export default function AuditForm({
         guest
         onNewAudit={() => {
           setGuestAudit(null);
-          setSteps([]);
           setError("");
         }}
       />
@@ -236,12 +250,31 @@ export default function AuditForm({
         </form>
 
         <aside className={`${cardCls} lg:col-span-2`}>
-          <h2 className="mb-3 font-semibold">Agent activity</h2>
-          {steps.length === 0 && !running ? (
-            <p className="text-sm text-slate-500">When you run an audit, every step the agent takes appears here in real time.</p>
-          ) : (
-            <AgentTrace steps={steps} running={running} />
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="font-semibold">SEO scoring criteria</h2>
+            <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+              100 pts max
+            </span>
+          </div>
+          {running && (
+            <div className="mb-3 flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950/30 dark:text-indigo-200">
+              <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" />
+              <span>Analyzing page, scoring 15 SEO checks, and writing recommendations...</span>
+            </div>
           )}
+          <p className="mb-3 text-xs text-slate-500">
+            Your 0–100 score is calculated from the applicable checks below (unused criteria like URL checks on pasted text are excluded).
+          </p>
+          <ul className="space-y-1.5 text-xs">
+            {seoScoringPoints.map((item) => (
+              <li key={item.label} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1 last:border-0 last:pb-0 dark:border-slate-800">
+                <span className="text-slate-700 dark:text-slate-300">{item.label}</span>
+                <span className="shrink-0 font-mono text-slate-500">
+                  {item.pts} pts
+                </span>
+              </li>
+            ))}
+          </ul>
         </aside>
       </div>
     </div>
