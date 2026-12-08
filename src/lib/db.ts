@@ -11,10 +11,11 @@ declare global {
 const cache = (global._mongooseCache ??= { conn: null, promise: null });
 
 export async function connectDB() {
-  const uri = process.env.MONGODB_URI;
-  if (!uri) throw new Error("MONGODB_URI is not set. Add it to .env.local");
+  const raw = process.env.MONGODB_URI;
+  const uri = raw?.trim().replace(/^["']|["']$/g, "");
+  if (!uri) throw new Error("MONGODB_URI is not set. Add it to .env.local or Vercel Environment Variables.");
   if (cache.conn) return cache.conn;
-  cache.promise ??= mongoose.connect(uri, { bufferCommands: false });
+  cache.promise ??= mongoose.connect(uri, { bufferCommands: false, serverSelectionTimeoutMS: 10_000 });
   try {
     cache.conn = await cache.promise;
   } catch (e) {
