@@ -21,8 +21,8 @@ type StreamMsg =
 interface PlanMeta {
   projects: { id: string; name: string }[];
   plan: "free" | "pro";
-  siteLimit: number;
-  sitesUsed: number;
+  auditLimit: number;
+  auditsUsed: number;
 }
 
 export default function AuditForm({
@@ -38,7 +38,7 @@ export default function AuditForm({
   const [url, setUrl] = useState(initial.url ?? "");
   const [content, setContent] = useState("");
   const [projects, setProjects] = useState<string[]>([]);
-  const [planInfo, setPlanInfo] = useState<{ plan: "free" | "pro"; siteLimit: number; sitesUsed: number } | null>(null);
+  const [planInfo, setPlanInfo] = useState<{ plan: "free" | "pro"; auditLimit: number; auditsUsed: number } | null>(null);
   const [running, setRunning] = useState(false);
   const [steps, setSteps] = useState<TraceStep[]>([]);
   const [error, setError] = useState("");
@@ -51,7 +51,7 @@ export default function AuditForm({
     api<PlanMeta>("/api/audits?projects=1")
       .then((d) => {
         setProjects(d.projects.map((p) => p.name));
-        setPlanInfo({ plan: d.plan, siteLimit: d.siteLimit, sitesUsed: d.sitesUsed });
+        setPlanInfo({ plan: d.plan, auditLimit: d.auditLimit, auditsUsed: d.auditsUsed });
       })
       .catch(() => {});
   }, [loggedIn]);
@@ -166,12 +166,12 @@ export default function AuditForm({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
             <span>
               {planInfo.plan === "pro"
-                ? "Pro plan · Unlimited saved sites"
-                : `Free plan · ${planInfo.sitesUsed} of ${planInfo.siteLimit} saved sites used`}
+                ? "Pro plan · Unlimited saved audits"
+                : `Free plan · ${planInfo.auditsUsed} of ${planInfo.auditLimit} free audit results used`}
             </span>
-            {planInfo.plan === "free" && planInfo.sitesUsed >= planInfo.siteLimit && (
+            {planInfo.plan === "free" && planInfo.auditsUsed >= planInfo.auditLimit && (
               <button type="button" onClick={startUpgrade} disabled={upgrading} className="font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-                {upgrading ? "Opening checkout..." : "Upgrade to Pro for more sites"}
+                {upgrading ? "Opening checkout..." : "Upgrade to Pro for unlimited audits"}
               </button>
             )}
           </div>

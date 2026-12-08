@@ -3,7 +3,7 @@ import { z } from "zod";
 import { runAgent } from "@/agent/agent";
 import { getUserId, unauthorized } from "@/lib/auth";
 import { connectDB } from "@/lib/db";
-import { FREE_SITE_LIMIT, getUsedSiteKeys, normalizeSiteKey } from "@/lib/plans";
+import { FREE_AUDIT_LIMIT, getAuditsUsedCount } from "@/lib/plans";
 import type { AuditDetail, AuditSummary, SavedSuggestion } from "@/lib/types";
 import { Audit } from "@/models/Audit";
 import { Project } from "@/models/Project";
@@ -38,16 +38,17 @@ export async function GET(req: NextRequest) {
   if (!userId) return unauthorized();
   await connectDB();
 
-  const [projects, user] = await Promise.all([
+  const [projects, user, existingAuditCount] = await Promise.all([
     Project.find({ userId }).sort({ updatedAt: -1 }).lean(),
-    User.findById(userId).select("plan").lean(),
+    User.findById(userId).select("plan auditsUsed").lean(),
+    Audit.countDocuments({ userId }),
   ]);
   const projectList = projects.map((p) => ({ id: String(p._id), name: p.name }));
   const plan = user?.plan === "pro" ? "pro" : "free";
-  const sitesUsed = getUsedSiteKeys(projects).size;
+  const auditsUsed = getAuditsUsedCount(user?.auditsUsed, existingAuditCount);
 
   if (req.nextUrl.searchParams.get("projects")) {
-    return NextResponse.json({ projects: projectList, plan, siteLimit: FREE_SITE_LIMIT, sitesUsed });
+    return NextResponse.json({ projects: projectList, plan, auditLimit: FREE_AUDIT_LIMIT, auditsUsed });
   }
 
   const docs = await Audit.find({ userId }).select("-page -trace -stats").sort({ createdAt: -1 }).limit(200).lean();
@@ -80,11 +81,11 @@ export async function GET(req: NextRequest) {
       }))
   );
 
-  return NextResponse.json({ audits, projects: projectList, saved: saved.slice(0, 12), plan, siteLimit: FREE_SITE_LIMIT, sitesUsed });
+  return NextResponse.json({ audits, projects: projectList, saved: saved.slice(0, 12), plan, auditLimit: FREE_AUDIT_LIMIT, auditsUsed });
 }
 
 /** POST /api/audits - runs the agent and streams its steps as newline-delimited JSON.
- *  Logged-out guests can run unlimited audits without saving; logged-in free users can save up to 2 sites. */
+ *  Logged-out guests can run unlimited audits without saving; logged-in free users can generate up to 2 results. */
 export async function POST(req: NextRequest) {
   const userId = await getUserId();
 
@@ -118,23 +119,23 @@ export async function POST(req: NextRequest) {
   } catch {}
   const projectName = body.projectName || host || "Untitled project";
 
+  let auditsUsed = 0;
   if (userId) {
     await connectDB();
-    const [user, existingProjects] = await Promise.all([
-      User.findById(userId).select("plan").lean(),
-      Project.find({ userId }).select("name url").lean(),
+    const [user, existingAuditCount] = await Promise.all([
+      User.findById(userId).select("plan auditsUsed").lean(),
+      Audit.countDocuments({ userId }),
     ]);
     const plan = user?.plan === "pro" ? "pro" : "free";
-    const usedSites = getUsedSiteKeys(existingProjects);
-    const currentSite = normalizeSiteKey(url, projectName);
+    auditsUsed = getAuditsUsedCount(user?.auditsUsed, existingAuditCount);
 
-    if (plan !== "pro" && !usedSites.has(currentSite) && usedSites.size >= FREE_SITE_LIMIT) {
+    if (plan !== "pro" && auditsUsed >= FREE_AUDIT_LIMIT) {
       return NextResponse.json(
         {
-          error: `Free plan limit reached: you can use up to ${FREE_SITE_LIMIT} sites with a free account. Upgrade and pay to unlock unlimited sites.`,
+          error: `Free plan limit reached: you have generated ${FREE_AUDIT_LIMIT} of ${FREE_AUDIT_LIMIT} free audit results. Pay and upgrade to Pro for unlimited audits.`,
           code: "PAYMENT_REQUIRED",
-          siteLimit: FREE_SITE_LIMIT,
-          sitesUsed: usedSites.size,
+          auditLimit: FREE_AUDIT_LIMIT,
+          auditsUsed,
         },
         { status: 402 }
       );
@@ -209,6 +210,7 @@ export async function POST(req: NextRequest) {
           trace: result.trace,
           providers: result.providers,
         });
+        await User.updateOne({ _id: userId }, { $max: { auditsUsed: auditsUsed + 1 } });
         send({ type: "done", id: String(audit._id) });
       } catch (e) {
         send({ type: "error", message: e instanceof Error ? e.message : "Audit failed" });

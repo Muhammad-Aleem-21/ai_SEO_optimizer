@@ -12,8 +12,8 @@ interface DashboardData {
   projects: { id: string; name: string }[];
   saved: SavedSuggestion[];
   plan?: "free" | "pro";
-  siteLimit?: number;
-  sitesUsed?: number;
+  auditLimit?: number;
+  auditsUsed?: number;
 }
 
 export default function DashboardPage() {
@@ -36,7 +36,7 @@ export default function DashboardPage() {
     if (params.get("checkout") === "success" && checkoutId) {
       api<{ plan: string }>(`/api/billing?checkout_id=${encodeURIComponent(checkoutId)}`)
         .then(() => {
-          setBillingMsg("Pro subscription activated via Polar! You can now save unlimited sites.");
+          setBillingMsg("Pro subscription activated via Polar! You can now generate unlimited audits.");
           load();
         })
         .catch((e) => setBillingMsg(e instanceof Error ? e.message : "Could not verify subscription payment"));
@@ -112,13 +112,13 @@ export default function DashboardPage() {
             {data && (
               <p className="mt-0.5 text-xs text-slate-500">
                 {data.plan === "pro"
-                  ? "Pro plan · Unlimited saved sites"
-                  : `Free plan · ${data.sitesUsed ?? projectCards.length} of ${data.siteLimit ?? 2} sites used`}
+                  ? "Pro plan · Unlimited saved audits"
+                  : `Free plan · ${data.auditsUsed ?? total} of ${data.auditLimit ?? 2} free audit results used`}
               </p>
             )}
           </div>
           <div className="flex items-center gap-2">
-            {data && data.plan !== "pro" && (data.sitesUsed ?? 0) >= (data.siteLimit ?? 2) && (
+            {data && data.plan !== "pro" && (data.auditsUsed ?? 0) >= (data.auditLimit ?? 2) && (
               <button onClick={upgrade} disabled={upgrading} className={btnGhost}>
                 {upgrading ? "Opening checkout..." : "Pay & upgrade"}
               </button>

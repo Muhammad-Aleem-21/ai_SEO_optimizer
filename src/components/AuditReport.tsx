@@ -107,7 +107,7 @@ export default function AuditReport({
       {guest && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
           <p>
-            <strong>Guest mode:</strong> Nothing was saved. Create a free account or log in to save audits and track up to 2 sites.
+            <strong>Guest mode:</strong> Nothing was saved. Create a free account or log in to save up to 2 free audit results.
           </p>
           <div className="flex items-center gap-2">
             <Link href="/register" className={btnPrimary}>Create account</Link>
